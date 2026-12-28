@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>斩豆腐 · Tofu Slicer</title>
+<meta name="description" content="挥动手指或鼠标，斩开飞起的豆腐，避开辣椒！">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#20140d;color:#fff8ec}
+#app{position:relative;width:100%;height:100dvh;background:radial-gradient(circle at 50% 18%,#7b4a2b 0,#4a2a18 42%,#21130c 100%)}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.hud{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;gap:10px;padding:16px;pointer-events:none;text-shadow:0 2px 8px #0009;z-index:2}
+.card{background:#0006;border:1px solid #ffffff2b;border-radius:16px;padding:9px 14px;backdrop-filter:blur(6px);min-width:96px}
+.card small{display:block;opacity:.75;letter-spacing:.12em}.card b{font-size:26px;line-height:1.1}
+#lives{text-align:right;font-size:24px;letter-spacing:2px}
+.panel{position:absolute;inset:0;display:grid;place-items:center;padding:20px;z-index:3;background:linear-gradient(#0003,#0007)}
+.box{max-width:520px;text-align:center;background:#2c1a10e8;border:1px solid #ffdfae55;border-radius:28px;padding:34px 30px;box-shadow:0 24px 70px #000a}
+h1{margin:0;font-size:clamp(48px,12vw,84px);letter-spacing:.08em;color:#fff3d6;text-shadow:0 5px 0 #a86532}
+.sub{margin:8px 0 20px;color:#ffd9a0;letter-spacing:.28em}
+p{line-height:1.8;color:#fff3df}.rules{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:18px 0}
+.rules span{background:#ffffff14;border-radius:999px;padding:7px 12px;font-size:14px}
+button{border:0;border-radius:999px;padding:15px 34px;font-size:20px;font-weight:800;color:#3a2110;background:linear-gradient(#ffe9ad,#ffb84d);box-shadow:0 7px 0 #9b551f,0 14px 28px #0008;cursor:pointer}
+button:active{transform:translateY(4px);box-shadow:0 3px 0 #9b551f}
+.hidden{display:none!important}
+#toast{position:absolute;left:50%;top:22%;transform:translate(-50%,-50%);font-size:clamp(30px,7vw,56px);font-weight:900;color:#ffe28a;text-shadow:0 4px 18px #000;opacity:0;pointer-events:none;z-index:2;transition:opacity .18s,transform .18s}
+#toast.show{opacity:1;transform:translate(-50%,-70%) scale(1.06)}
+.controls{position:absolute;right:16px;bottom:16px;z-index:4;display:flex;gap:8px}
+.controls button{padding:10px 15px;font-size:15px}
+@media(max-width:560px){.card{min-width:78px;padding:7px 10px}.card b{font-size:21px}#lives{font-size:19px}.box{padding:26px 20px}}
+</style>
+</head>
+<body>
+<main id="app">
+<canvas id="game" aria-label="斩豆腐游戏画布"></canvas>
+<section class="hud" aria-live="polite">
+<div class="card"><small>得分 SCORE</small><b id="score">0</b></div>
+<div class="card"><small>连斩 COMBO</small><b id="combo">×0</b></div>
+<div class="card"><small>生命 LIVES</small><div id="lives">❤️❤️❤️</div></div>
+</section>
+<div id="toast"></div>
+<section class="panel" id="panel">
+<div class="box">
+<h1>斩豆腐</h1><div class="sub">TOFU SLICER</div>
+<p>豆腐从砧板上飞起时，快速滑动鼠标或手指将它一刀斩开。连续斩中可获得连击加分，金豆腐价值更高——但千万别碰到辣椒！</p>
+<div class="rules"><span>⬜ 普通豆腐 +10</span><span>🟨 金豆腐 +30</span><span>🌶️ 辣椒 -1 ❤️</span><span>漏掉豆腐 -1 ❤️</span></div>
+<button id="start">开始斩豆腐</button>
+<p id="best"></p>
+</div>
+</section>
+<div class="controls"><button id="pause" class="hidden">暂停</button><button id="sound">🔊 音效</button></div>
+</main>
+<script>
+'use strict';
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+const scoreEl=document.getElementById('score'),comboEl=document.getElementById('combo'),livesEl=document.getElementById('lives');
+const panel=document.getElementById('panel'),startBtn=document.getElementById('start'),pauseBtn=document.getElementById('pause'),soundBtn=document.getElementById('sound'),toast=document.getElementById('toast'),bestEl=document.getElementById('best');
+let W=0,H=0,DPR=1,playing=false,paused=false,score=0,combo=0,lives=3,spawnIn=0,last=0,shake=0,soundOn=true,audio=null;
+let items=[],pieces=[],particles=[],trail=[],pointer={x:0,y:0,down:false,px:0,py:0};
+let best=Number(localStorage.getItem('tofu-slicer-best')||0);
+bestEl.textContent=best?'历史最高分：'+best:'';
+function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;canvas.width=W*DPR;canvas.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0)}
+addEventListener('resize',resize);resize();
+function beep(freq,dur=.08,type='sine',vol=.12){if(!soundOn)return;try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();const o=audio.createOscillator(),g=audio.createGain();o.type=type;o.frequency.setValueAtTime(freq,audio.currentTime);o.frequency.exponentialRampToValueAtTime(Math.max(40,freq*.45),audio.currentTime+dur);g.gain.setValueAtTime(vol,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+dur);o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+dur)}catch(e){}}
+function showToast(text){toast.textContent=text;toast.classList.add('show');clearTimeout(showToast.t);showToast.t=setTimeout(()=>toast.classList.remove('show'),650)}
+function updateHud(){scoreEl.textContent=score;comboEl.textContent='×'+combo;livesEl.textContent='❤️'.repeat(Math.max(0,lives))+'🖤'.repeat(Math.max(0,3-lives))}
+function spawn(){const r=Math.min(W,H)*(.055+Math.random()*.025)+18;const roll=Math.random();const type=roll<.13?'chili':roll<.25?'gold':'tofu';items.push({type,x:r+Math.random()*(W-r*2),y:H+r,vx:(Math.random()-.5)*Math.min(260,W*.35),vy:-(H*(.78+Math.random()*.22)),r,rot:Math.random()*Math.PI,vr:(Math.random()-.5)*3.4,hit:false})}
+function burst(x,y,color,n=18){for(let i=0;i<n;i++){const a=Math.random()*Math.PI*2,s=60+Math.random()*260;particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-80,life:.55+Math.random()*.45,max:1,r:2+Math.random()*5,color})}}
+function slice(item){item.hit=true;const dir=pointer.x>=pointer.px?1:-1;
+ if(item.type==='chili'){combo=0;lives--;shake=16;burst(item.x,item.y,'#ff4d35',34);showToast('辣到了！-1 ❤️');beep(130,.28,'sawtooth',.16);updateHud();if(lives<=0)endGame();return}
+ combo++;const base=item.type==='gold'?30:10;const gain=base+Math.max(0,combo-1)*2;score+=gain;
+ for(const side of[-1,1])pieces.push({x:item.x,y:item.y,vx:item.vx+side*(90+Math.random()*70)*dir,vy:item.vy*.35-40,r:item.r,rot:item.rot,vr:side*(2+Math.random()*3),side,type:item.type,life:1.2});
+ burst(item.x,item.y,item.type==='gold'?'#ffd84d':'#fff6df',item.type==='gold'?28:16);
+ if(combo>0&&combo%5===0)showToast(combo+' 连斩！+'+gain);else if(item.type==='gold')showToast('金豆腐 +'+gain);
+ beep(item.type==='gold'?880:520+combo*18,.09,'triangle',.13);updateHud()}
+function distToSegment(px,py,x1,y1,x2,y2){const dx=x2-x1,dy=y2-y1,len=dx*dx+dy*dy||1;let t=((px-x1)*dx+(py-y1)*dy)/len;t=Math.max(0,Math.min(1,t));return Math.hypot(px-(x1+t*dx),py-(y1+t*dy))}
+function bladeMove(x,y){pointer.px=pointer.x;pointer.py=pointer.y;pointer.x=x;pointer.y=y;trail.push({x,y,life:.18});if(trail.length>24)trail.shift();
+ if(!playing||paused||!pointer.down)return;const speed=Math.hypot(x-pointer.px,y-pointer.py);if(speed<7)return;
+ for(const item of items)if(!item.hit&&distToSegment(item.x,item.y,pointer.px,pointer.py,x,y)<item.r*1.02)slice(item)}
+canvas.addEventListener('pointerdown',e=>{pointer.down=true;pointer.x=pointer.px=e.clientX;pointer.y=pointer.py=e.clientY;canvas.setPointerCapture(e.pointerId)});
+canvas.addEventListener('pointermove',e=>bladeMove(e.clientX,e.clientY));
+addEventListener('pointerup',()=>pointer.down=false);
+function roundRect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+function drawBackground(t){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#6d3f24');g.addColorStop(.62,'#3d2113');g.addColorStop(1,'#1d1009');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ ctx.save();ctx.globalAlpha=.13;ctx.strokeStyle='#ffd9a0';for(let i=0;i<9;i++){ctx.beginPath();ctx.moveTo(0,H*.12+i*H*.1+Math.sin(t*.0004+i)*5);ctx.bezierCurveTo(W*.3,H*.08+i*H*.1,W*.7,H*.18+i*H*.1,W,H*.1+i*H*.1);ctx.stroke()}ctx.restore();
+ const bw=Math.min(W*.92,760),bh=Math.max(54,H*.09),bx=(W-bw)/2,by=H-bh-18;ctx.save();ctx.shadowColor='#000a';ctx.shadowBlur=24;ctx.shadowOffsetY=10;const wood=ctx.createLinearGradient(bx,by,bx,by+bh);wood.addColorStop(0,'#c98a4b');wood.addColorStop(1,'#8a5527');ctx.fillStyle=wood;roundRect(bx,by,bw,bh,24);ctx.fill();ctx.shadowBlur=0;ctx.strokeStyle='#ffffff33';for(let i=1;i<5;i++){ctx.beginPath();ctx.moveTo(bx+18,by+bh*i/5);ctx.lineTo(bx+bw-18,by+bh*i/5);ctx.stroke()}ctx.restore()}
+function drawTofu(item,half=0){ctx.save();ctx.translate(item.x,item.y);ctx.rotate(item.rot);const s=item.r*1.55;ctx.shadowColor='#0008';ctx.shadowBlur=16;ctx.shadowOffsetY=8;
+ if(half){ctx.beginPath();ctx.rect(half<0?-s/2:0,-s/2,s/2,s);ctx.clip()}
+ const gold=item.type==='gold';const g=ctx.createLinearGradient(-s/2,-s/2,s/2,s/2);g.addColorStop(0,gold?'#fff0a3':'#fffdf2');g.addColorStop(1,gold?'#e8a91c':'#eadfc6');ctx.fillStyle=g;roundRect(-s/2,-s/2,s,s,s*.18);ctx.fill();ctx.shadowBlur=0;ctx.strokeStyle=gold?'#fff3a0':'#d8c8a8';ctx.lineWidth=3;ctx.stroke();
+ ctx.fillStyle=gold?'#b97800':'#cbb98f';for(const [x,y] of [[-.28,-.22],[.22,-.3],[-.05,.05],[.3,.25],[-.3,.3]]){ctx.beginPath();ctx.arc(x*s,y*s,s*.035,0,7);ctx.fill()}
+ ctx.fillStyle='#5b4028';ctx.beginPath();ctx.arc(-s*.16,-s*.05,s*.045,0,7);ctx.arc(s*.16,-s*.05,s*.045,0,7);ctx.fill();ctx.strokeStyle='#5b4028';ctx.lineWidth=Math.max(2,s*.035);ctx.beginPath();ctx.arc(0,s*.08,s*.13,.15*Math.PI,.85*Math.PI);ctx.stroke();ctx.restore()}
+function drawChili(item){ctx.save();ctx.translate(item.x,item.y);ctx.rotate(item.rot);ctx.shadowColor='#0008';ctx.shadowBlur=14;ctx.shadowOffsetY=7;const s=item.r;const g=ctx.createLinearGradient(-s,-s,s,s);g.addColorStop(0,'#ff7a4d');g.addColorStop(1,'#c91409');ctx.fillStyle=g;ctx.beginPath();ctx.moveTo(-s*.15,-s*.75);ctx.bezierCurveTo(s*.95,-s*.45,s*.8,s*.75,-s*.55,s*1.05);ctx.bezierCurveTo(s*.05,s*.45,-s*.35,-s*.1,-s*.15,-s*.75);ctx.fill();ctx.shadowBlur=0;ctx.strokeStyle='#ffb199';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(s*.05,-s*.45);ctx.bezierCurveTo(s*.45,-s*.05,s*.35,s*.45,-s*.15,s*.75);ctx.stroke();ctx.strokeStyle='#2f9e44';ctx.lineWidth=s*.22;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(-s*.12,-s*.72);ctx.quadraticCurveTo(-s*.05,-s*1.15,s*.38,-s*1.18);ctx.stroke();ctx.restore()}
+function drawBlade(){if(trail.length<2)return;ctx.save();ctx.lineCap='round';ctx.lineJoin='round';for(let i=1;i<trail.length;i++){const a=i/trail.length;ctx.strokeStyle='rgba(190,240,255,'+(a*.85)+')';ctx.lineWidth=2+a*9;ctx.shadowColor='#bdefff';ctx.shadowBlur=14;ctx.beginPath();ctx.moveTo(trail[i-1].x,trail[i-1].y);ctx.lineTo(trail[i].x,trail[i].y);ctx.stroke()}ctx.restore()}
+function startGame(){score=0;combo=0;lives=3;items=[];pieces=[];particles=[];trail=[];spawnIn=.25;playing=true;paused=false;panel.classList.add('hidden');pauseBtn.classList.remove('hidden');pauseBtn.textContent='暂停';updateHud();showToast('斩！');beep(660,.1,'triangle')}
+function endGame(){playing=false;best=Math.max(best,score);localStorage.setItem('tofu-slicer-best',best);panel.querySelector('h1').textContent='收刀！';panel.querySelector('p').innerHTML='本局得分 <b style="font-size:30px;color:#ffe28a">'+score+'</b><br>历史最高分：'+best+'<br>豆腐虽软，刀法要稳。再来一局，挑战更高连斩！';startBtn.textContent='再斩一局';panel.classList.remove('hidden');pauseBtn.classList.add('hidden');beep(220,.35,'triangle',.14)}
+startBtn.addEventListener('click',startGame);
+pauseBtn.addEventListener('click',()=>{if(!playing)return;paused=!paused;pauseBtn.textContent=paused?'继续':'暂停';showToast(paused?'已暂停':'继续斩！')});
+soundBtn.addEventListener('click',()=>{soundOn=!soundOn;soundBtn.textContent=soundOn?'🔊 音效':'🔇 静音';if(soundOn)beep(660,.08)});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();playing?pauseBtn.click():startGame()}});
+function frame(t){requestAnimationFrame(frame);const dt=Math.min(.033,(t-last)/1000||.016);last=t;ctx.save();if(shake>0){ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.86;if(shake<.4)shake=0}
+ drawBackground(t);
+ if(playing&&!paused){spawnIn-=dt;const interval=Math.max(.42,.92-score/900);if(spawnIn<=0){spawn();if(score>180&&Math.random()<.35)spawn();spawnIn=interval*(0.72+Math.random()*.55)}}
+ const gravity=H*1.05;
+ for(const item of items){if(playing&&!paused&&!item.hit){item.vy+=gravity*dt;item.x+=item.vx*dt;item.y+=item.vy*dt;item.rot+=item.vr*dt;if(item.x<item.r||item.x>W-item.r)item.vx*=-1}
+  if(!item.hit)(item.type==='chili'?drawChili:drawTofu)(item)}
+ if(playing&&!paused){for(const item of items){if(!item.hit&&item.y-item.r>H+30&&item.vy>0){item.hit=true;if(item.type!=='chili'){combo=0;lives--;shake=10;showToast('漏掉一块豆腐！');beep(180,.2,'sine',.13);updateHud();if(lives<=0)endGame()}}}items=items.filter(i=>!i.hit)}
+ for(const p of pieces){if(!paused){p.vy+=gravity*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.rot+=p.vr*dt;p.life-=dt}ctx.globalAlpha=Math.max(0,Math.min(1,p.life));drawTofu(p,p.side);ctx.globalAlpha=1}
+ pieces=pieces.filter(p=>p.life>0&&p.y<H+120);
+ for(const p of particles){if(!paused){p.vy+=gravity*.55*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt}ctx.globalAlpha=Math.max(0,p.life/p.max);ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill()}ctx.globalAlpha=1;particles=particles.filter(p=>p.life>0);
+ for(const p of trail)p.life-=dt;trail=trail.filter(p=>p.life>0);drawBlade();ctx.restore()}
+updateHud();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
